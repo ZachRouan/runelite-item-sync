@@ -1,0 +1,90 @@
+# Item Sync
+
+Sends your bank, worn equipment and inventory to an HTTP endpoint you configure, so your own
+tools can answer questions like "do I have the materials for this?" without you checking manually.
+
+No public API exposes item contents, so if you want your bank readable by something outside the
+game — a spreadsheet, a Discord bot, an assistant — the data has to come from the client.
+
+## What it sends, and where
+
+**Nothing is sent until you configure an endpoint URL and a token.** With both blank the plugin
+does nothing.
+
+It POSTs JSON to the single URL you set, with your token in an `X-Sync-Token` header:
+
+```json
+{
+  "username": "YourName",
+  "timestamp": "2026-07-27T14:32:05Z",
+  "containers": {
+    "bank":      [ { "id": 1613, "name": "Red topaz", "quantity": 14 } ],
+    "inventory": [ { "id": 995,  "name": "Coins", "quantity": 1842305 } ],
+    "equipment": [ { "id": 4151, "name": "Abyssal whip", "quantity": 1, "slot": "weapon" } ]
+  }
+}
+```
+
+That is the whole network surface. It contacts no other host, and it reads no chat, no location,
+and no account credentials.
+
+## What triggers a sync
+
+| Container | Trigger |
+| --- | --- |
+| Bank | bank contents change |
+| Equipment | worn gear changes |
+| Inventory | **never on its own** — included alongside a bank or equipment sync |
+
+Inventory does not trigger uploads because it changes every few seconds while playing, which would
+mean constant traffic for no benefit. Including it with bank and equipment syncs is enough to
+answer "do I own this".
+
+Uploads are debounced for 3 seconds, so opening the bank sends one request rather than one per
+tick.
+
+## Details worth knowing
+
+- **Placeholders are skipped.** A bank placeholder is a reserved empty slot; reporting it would
+  claim you own an item you have actually spent.
+- **Noted and un-noted stacks are merged.** Item ids are canonicalised via `ItemManager`, so 100
+  noted sharks and 5 loose ones report as 105 sharks under the wiki's name for the item.
+- **Container contents are captured when the change event fires**, not when the debounced upload
+  runs — otherwise closing the bank within those 3 seconds drops it from the payload.
+- **Non-standard worlds are skipped:** tournament, beta, deadman, PvP Arena, seasonal, fresh
+  start, Last Man Standing and quest speedrunning. Items there are not your real account's.
+- **Failures are silent.** Network errors are written to the RuneLite log and never interrupt
+  gameplay.
+
+## Configuration
+
+| Setting | Meaning |
+| --- | --- |
+| Endpoint URL | Where to POST. Blank disables the plugin. |
+| Sync token | Sent as `X-Sync-Token`. Blank disables the plugin. |
+| Username override | Defaults to your logged-in display name. |
+| Sync bank | Upload the bank when it changes. |
+| Sync equipment | Upload worn gear when it changes. |
+| Include inventory | Include the inventory with those uploads. |
+
+## Receiving the data
+
+Any HTTP server that accepts a JSON POST works. Your endpoint should check the `X-Sync-Token`
+header against a value only you know, since that header is the only thing protecting it from
+anyone who learns the URL.
+
+A bank of ~670 distinct items serialises to roughly 40 KB, so a receiver that stores snapshots
+should compare a hash of the contents before rewriting anything — most syncs carry data identical
+to the previous one.
+
+## Building
+
+```bash
+./gradlew build     # jar in build/libs/
+./gradlew test
+./gradlew run       # developer-mode client with the plugin loaded
+```
+
+## Licence
+
+BSD 2-Clause. See [LICENSE](LICENSE).

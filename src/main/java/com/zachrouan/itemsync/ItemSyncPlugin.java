@@ -1,0 +1,483 @@
+package com.zachrouan.itemsync;
+
+import com.google.gson.Gson;
+import com.google.inject.Provides;
+import java.io.IOException;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.EnumSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import javax.inject.Inject;
+import lombok.extern.slf4j.Slf4j;
+import net.runelite.api.Client;
+import net.runelite.api.GameState;
+import net.runelite.api.Item;
+import net.runelite.api.ItemComposition;
+import net.runelite.api.ItemContainer;
+import net.runelite.api.Player;
+import net.runelite.api.WorldType;
+import net.runelite.api.events.ItemContainerChanged;
+import net.runelite.api.gameval.InventoryID;
+import net.runelite.client.callback.ClientThread;
+import net.runelite.client.config.ConfigManager;
+import net.runelite.client.eventbus.Subscribe;
+import net.runelite.client.plugins.Plugin;
+import net.runelite.client.plugins.PluginDescriptor;
+import okhttp3.Call;
+import okhttp3.Callback;
+import okhttp3.HttpUrl;
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
+
+@Slf4j
+@PluginDescriptor(
+	name = "Item Sync",
+	description = "Pushes bank, equipment and inventory contents to your own MCP worker",
+	tags = {"bank", "inventory", "equipment", "sync", "mcp"}
+)
+public class ItemSyncPlugin extends Plugin
+{
+	/**
+	 * Bank-open fires a burst of container events; this collapses them into one
+	 * upload. The Worker throttles again at 5s as a backstop.
+	 */
+	private static final int DEBOUNCE_SECONDS = 3;
+
+	private static final MediaType JSON = MediaType.parse("application/json");
+
+	/**
+	 * Worlds whose item state is not the player's real account, or is temporary.
+	 * Syncing from these would overwrite a good snapshot with borrowed gear.
+	 */
+	private static final Set<WorldType> NON_STANDARD = Collections.unmodifiableSet(EnumSet.of(
+		WorldType.TOURNAMENT_WORLD,
+		WorldType.BETA_WORLD,
+		WorldType.DEADMAN,
+		WorldType.PVP_ARENA,
+		WorldType.SEASONAL,
+		WorldType.FRESH_START_WORLD,
+		WorldType.NOSAVE_MODE,
+		WorldType.LAST_MAN_STANDING,
+		WorldType.QUEST_SPEEDRUNNING
+	));
+
+	@Inject
+	private Client client;
+
+	@Inject
+	private ClientThread clientThread;
+
+	@Inject
+	private ItemSyncConfig config;
+
+	@Inject
+	private net.runelite.client.game.ItemManager itemManager;
+
+	@Inject
+	private OkHttpClient okHttpClient;
+
+	@Inject
+	private ScheduledExecutorService executor;
+
+	@Inject
+	private Gson gson;
+
+	/** Containers changed since the last upload. Written from the client thread. */
+	private final Set<String> dirty = ConcurrentHashMap.newKeySet();
+
+	/**
+	 * Contents captured at event time, as [slot][id, quantity].
+	 *
+	 * The event hands us the container, but the upload happens seconds later
+	 * after debouncing. Re-reading the live container at that point loses the
+	 * bank entirely when the bank interface has closed in the meantime, so what
+	 * the event carried is copied here immediately instead. Ids and quantities
+	 * only — name resolution is deferred to the flush.
+	 */
+	private final Map<String, int[][]> captured = new ConcurrentHashMap<>();
+
+	private ScheduledFuture<?> pending;
+
+	@Provides
+	ItemSyncConfig provideConfig(ConfigManager configManager)
+	{
+		return configManager.getConfig(ItemSyncConfig.class);
+	}
+
+	@Override
+	protected void shutDown()
+	{
+		cancelPending();
+		dirty.clear();
+		captured.clear();
+	}
+
+	@Subscribe
+	public void onItemContainerChanged(ItemContainerChanged event)
+	{
+		final int id = event.getContainerId();
+
+		final String container;
+		final boolean triggers;
+
+		// Inventory deliberately does not trigger a sync. It changes every few
+		// seconds while playing, and each upload spends one of the Worker's
+		// 1,000 daily KV writes. It is still captured on every change so it can
+		// ride along with the next bank or equipment sync, which is enough for
+		// "do I own this" questions.
+		if (id == InventoryID.BANK)
+		{
+			container = "bank";
+			triggers = config.syncBank();
+		}
+		else if (id == InventoryID.WORN)
+		{
+			container = "equipment";
+			triggers = config.syncEquipment();
+		}
+		else if (id == InventoryID.INV)
+		{
+			container = "inventory";
+			triggers = false;
+		}
+		else
+		{
+			return;
+		}
+
+		capture(container, event.getItemContainer());
+
+		if (triggers)
+		{
+			dirty.add(container);
+			scheduleFlush();
+		}
+	}
+
+	/** Copy ids and quantities out of the container while it is still valid. */
+	private void capture(String container, ItemContainer itemContainer)
+	{
+		if (itemContainer == null)
+		{
+			return;
+		}
+
+		final Item[] items = itemContainer.getItems();
+		final int[][] raw = new int[items.length][2];
+
+		// Index is the equipment slot, so empty entries are kept rather than
+		// compacted away.
+		for (int slot = 0; slot < items.length; slot++)
+		{
+			final Item item = items[slot];
+			raw[slot][0] = item == null ? -1 : item.getId();
+			raw[slot][1] = item == null ? 0 : item.getQuantity();
+		}
+
+		captured.put(container, raw);
+	}
+
+	private synchronized void scheduleFlush()
+	{
+		cancelPending();
+		pending = executor.schedule(this::flush, DEBOUNCE_SECONDS, TimeUnit.SECONDS);
+	}
+
+	private synchronized void cancelPending()
+	{
+		if (pending != null)
+		{
+			pending.cancel(false);
+			pending = null;
+		}
+	}
+
+	private void flush()
+	{
+		// Item containers may only be read on the client thread. Building here
+		// and posting from the executor keeps the game loop free of network IO.
+		clientThread.invoke(() ->
+		{
+			final ItemSyncPayload payload;
+			try
+			{
+				payload = build();
+			}
+			catch (Exception e)
+			{
+				log.warn("item sync: could not build payload", e);
+				return;
+			}
+
+			if (payload != null)
+			{
+				executor.execute(() -> post(payload));
+			}
+		});
+	}
+
+	/** Returns null when there is nothing worth sending. */
+	private ItemSyncPayload build()
+	{
+		if (client.getGameState() != GameState.LOGGED_IN)
+		{
+			return null;
+		}
+
+		if (!NON_STANDARD.isEmpty() && !Collections.disjoint(client.getWorldType(), NON_STANDARD))
+		{
+			log.debug("item sync: skipping, not a standard world");
+			dirty.clear();
+			return null;
+		}
+
+		final String username = resolveUsername();
+		if (username == null || username.isEmpty())
+		{
+			return null;
+		}
+
+		// Take and clear the dirty set now: any change arriving after this point
+		// belongs to the next upload, not this one.
+		final List<String> changed = new ArrayList<>(dirty);
+		dirty.clear();
+
+		if (changed.isEmpty())
+		{
+			return null;
+		}
+
+		final ItemSyncPayload payload = new ItemSyncPayload();
+		payload.username = username;
+		payload.timestamp = Instant.now().toString();
+
+		if (changed.contains("bank"))
+		{
+			List<ItemSyncPayload.Stack> bank = readMerged("bank", InventoryID.BANK);
+			if (bank != null)
+			{
+				payload.put("bank", bank);
+			}
+		}
+
+		if (changed.contains("equipment"))
+		{
+			List<ItemSyncPayload.Stack> worn = readEquipment();
+			if (worn != null)
+			{
+				payload.put("equipment", worn);
+			}
+		}
+
+		// The rider: inventory is never a trigger, but it is cheap to include
+		// once an upload is already happening.
+		if (config.syncInventory())
+		{
+			List<ItemSyncPayload.Stack> inventory = readMerged("inventory", InventoryID.INV);
+			if (inventory != null)
+			{
+				payload.put("inventory", inventory);
+			}
+		}
+
+		return payload.isEmpty() ? null : payload;
+	}
+
+	private String resolveUsername()
+	{
+		final String override = config.usernameOverride().trim();
+		if (!override.isEmpty())
+		{
+			return override;
+		}
+
+		final Player local = client.getLocalPlayer();
+		return local != null ? local.getName() : null;
+	}
+
+	/**
+	 * Read a container, resolving canonical names and merging stacks that
+	 * collapse onto the same item. Noted and un-noted sharks are one item to a
+	 * player asking "do I have sharks", so they are summed rather than listed
+	 * twice.
+	 */
+	/**
+	 * Read a captured container, resolving canonical names and merging stacks
+	 * that collapse onto the same item. Noted and un-noted sharks are one item
+	 * to a player asking "do I have sharks", so they are summed rather than
+	 * listed twice.
+	 *
+	 * Falls back to the live container when nothing has been captured yet,
+	 * which covers a sync triggered before the first change event.
+	 */
+	private List<ItemSyncPayload.Stack> readMerged(String container, int containerId)
+	{
+		final int[][] raw = snapshotOf(container, containerId);
+		if (raw == null)
+		{
+			return null;
+		}
+
+		final Map<Integer, ItemSyncPayload.Stack> merged = new LinkedHashMap<>();
+
+		for (int[] entry : raw)
+		{
+			final Integer canonical = canonicalIdOf(entry[0], entry[1]);
+			if (canonical == null)
+			{
+				continue;
+			}
+
+			final ItemSyncPayload.Stack existing = merged.get(canonical);
+			if (existing != null)
+			{
+				existing.quantity += entry[1];
+				continue;
+			}
+
+			final String name = itemManager.getItemComposition(canonical).getName();
+			merged.put(canonical, new ItemSyncPayload.Stack(canonical, name, entry[1], null));
+		}
+
+		return new ArrayList<>(merged.values());
+	}
+
+	private List<ItemSyncPayload.Stack> readEquipment()
+	{
+		final int[][] raw = snapshotOf("equipment", InventoryID.WORN);
+		if (raw == null)
+		{
+			return null;
+		}
+
+		final List<ItemSyncPayload.Stack> worn = new ArrayList<>();
+
+		// Slots are distinct positions, so these are never merged.
+		for (int slot = 0; slot < raw.length; slot++)
+		{
+			final Integer canonical = canonicalIdOf(raw[slot][0], raw[slot][1]);
+			if (canonical == null)
+			{
+				continue;
+			}
+
+			final String name = itemManager.getItemComposition(canonical).getName();
+			worn.add(new ItemSyncPayload.Stack(
+				canonical, name, raw[slot][1], EquipmentSlots.name(slot)));
+		}
+
+		return worn;
+	}
+
+	/** What the event captured, or the live container if nothing was captured. */
+	private int[][] snapshotOf(String container, int containerId)
+	{
+		final int[][] raw = captured.get(container);
+		if (raw != null)
+		{
+			return raw;
+		}
+
+		final ItemContainer live = client.getItemContainer(containerId);
+		if (live == null)
+		{
+			return null;
+		}
+
+		final Item[] items = live.getItems();
+		final int[][] copy = new int[items.length][2];
+		for (int slot = 0; slot < items.length; slot++)
+		{
+			copy[slot][0] = items[slot] == null ? -1 : items[slot].getId();
+			copy[slot][1] = items[slot] == null ? 0 : items[slot].getQuantity();
+		}
+		return copy;
+	}
+
+	/**
+	 * The id to report for an item, or null to skip it.
+	 *
+	 * Empty slots and bank placeholders are dropped: a placeholder is a reserved
+	 * empty slot, and reporting it would claim the player owns an item they
+	 * spent. Everything else is canonicalised so noted, placeholdered and worn
+	 * variants share one id and one wiki name.
+	 */
+	private Integer canonicalIdOf(int id, int quantity)
+	{
+		if (id <= 0 || quantity <= 0)
+		{
+			return null;
+		}
+
+		final ItemComposition raw = itemManager.getItemComposition(id);
+		if (raw.getPlaceholderTemplateId() != -1)
+		{
+			return null;
+		}
+
+		return itemManager.canonicalize(id);
+	}
+
+	private void post(ItemSyncPayload payload)
+	{
+		final String endpoint = config.endpointUrl().trim();
+		final String token = config.syncToken().trim();
+
+		if (endpoint.isEmpty() || token.isEmpty())
+		{
+			log.debug("item sync: endpoint or token not configured, skipping");
+			return;
+		}
+
+		final HttpUrl url = HttpUrl.parse(endpoint);
+		if (url == null)
+		{
+			log.warn("item sync: endpoint URL is not valid: {}", endpoint);
+			return;
+		}
+
+		final Request request = new Request.Builder()
+			.url(url)
+			.header("X-Sync-Token", token)
+			.post(RequestBody.create(JSON, gson.toJson(payload)))
+			.build();
+
+		// Never interrupt gameplay: failures are logged and forgotten.
+		okHttpClient.newCall(request).enqueue(new Callback()
+		{
+			@Override
+			public void onFailure(Call call, IOException e)
+			{
+				log.warn("item sync: upload failed", e);
+			}
+
+			@Override
+			public void onResponse(Call call, Response response)
+			{
+				try (Response closeable = response)
+				{
+					if (closeable.isSuccessful())
+					{
+						log.debug("item sync: sent {} ({} stacks)",
+							payload.containerNames(), payload.totalStacks());
+					}
+					else
+					{
+						log.warn("item sync: worker rejected the upload: HTTP {}", closeable.code());
+					}
+				}
+			}
+		});
+	}
+}
