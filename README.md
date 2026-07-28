@@ -61,8 +61,12 @@ and no account credentials.
 | Container | Trigger |
 | --- | --- |
 | Bank | bank contents change |
-| Equipment | worn gear changes |
+| Equipment | worn gear changes, and once on every login |
 | Inventory | **never on its own** — included alongside a bank or equipment sync |
+
+Equipment also syncs once per login because container events only fire on *change*: a player who
+never swaps gear would otherwise never report any, and the first snapshot would wait indefinitely
+on an unrelated event.
 
 Inventory does not trigger uploads because it changes every few seconds while playing, which would
 mean constant traffic for no benefit. Including it with bank and equipment syncs is enough to

@@ -24,6 +24,7 @@ import net.runelite.api.ItemComposition;
 import net.runelite.api.ItemContainer;
 import net.runelite.api.Player;
 import net.runelite.api.WorldType;
+import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.ItemContainerChanged;
 import net.runelite.api.gameval.InventoryID;
 import net.runelite.client.callback.ClientThread;
@@ -53,6 +54,18 @@ public class ItemSyncPlugin extends Plugin
 	 * upload. The Worker throttles again at 5s as a backstop.
 	 */
 	private static final int DEBOUNCE_SECONDS = 3;
+
+	/**
+	 * Longer wait for the sync triggered by logging in, so the containers have
+	 * been populated by the time it reads them.
+	 */
+	private static final int LOGIN_SYNC_SECONDS = 8;
+
+	/**
+	 * How many times a flush may wait for the client to finish logging in
+	 * before giving up, so sitting at the login screen does not retry forever.
+	 */
+	private static final int MAX_FLUSH_RETRIES = 10;
 
 	private static final MediaType JSON = MediaType.parse("application/json");
 
@@ -109,6 +122,9 @@ public class ItemSyncPlugin extends Plugin
 
 	private ScheduledFuture<?> pending;
 
+	/** Consecutive flushes that found the client not yet logged in. */
+	private int retries;
+
 	@Provides
 	ItemSyncConfig provideConfig(ConfigManager configManager)
 	{
@@ -121,6 +137,30 @@ public class ItemSyncPlugin extends Plugin
 		cancelPending();
 		dirty.clear();
 		captured.clear();
+		retries = 0;
+	}
+
+	/**
+	 * Push equipment once per login.
+	 *
+	 * Container events only fire on change, so a player who never swaps gear
+	 * would never report any: the first snapshot would wait on an unrelated
+	 * event that might never come. Inventory rides along as usual, and the bank
+	 * is left out because its container is not loaded until a bank is opened.
+	 */
+	@Subscribe
+	public void onGameStateChanged(GameStateChanged event)
+	{
+		if (event.getGameState() != GameState.LOGGED_IN)
+		{
+			return;
+		}
+
+		if (config.syncEquipment())
+		{
+			dirty.add("equipment");
+			scheduleFlush(LOGIN_SYNC_SECONDS);
+		}
 	}
 
 	@Subscribe
@@ -161,7 +201,7 @@ public class ItemSyncPlugin extends Plugin
 		if (triggers)
 		{
 			dirty.add(container);
-			scheduleFlush();
+			scheduleFlush(DEBOUNCE_SECONDS);
 		}
 	}
 
@@ -188,10 +228,25 @@ public class ItemSyncPlugin extends Plugin
 		captured.put(container, raw);
 	}
 
-	private synchronized void scheduleFlush()
+	private synchronized void scheduleFlush(int seconds)
 	{
 		cancelPending();
-		pending = executor.schedule(this::flush, DEBOUNCE_SECONDS, TimeUnit.SECONDS);
+		retries = 0;
+		pending = executor.schedule(this::flush, seconds, TimeUnit.SECONDS);
+	}
+
+	/** Reschedule without resetting the retry budget. */
+	private synchronized void retryFlush()
+	{
+		if (retries >= MAX_FLUSH_RETRIES)
+		{
+			log.debug("item sync: gave up waiting for login after {} attempts", retries);
+			return;
+		}
+
+		retries++;
+		cancelPending();
+		pending = executor.schedule(this::flush, LOGIN_SYNC_SECONDS, TimeUnit.SECONDS);
 	}
 
 	private synchronized void cancelPending()
@@ -232,6 +287,12 @@ public class ItemSyncPlugin extends Plugin
 	{
 		if (client.getGameState() != GameState.LOGGED_IN)
 		{
+			// Still dirty, and nothing else is scheduled: without this the
+			// pending sync is dropped and waits on an unrelated future event.
+			if (!dirty.isEmpty())
+			{
+				retryFlush();
+			}
 			return null;
 		}
 
