@@ -53,7 +53,13 @@ tasks.register('run', JavaExec) {
 		jvmArgs "-Duser.home=${System.getenv('RUNELITE_HOME')}"
 	}
 
-	args "--developer-mode", "--debug"
+	// Writing credentials lets later launches log into a Jagex account without
+	// the official launcher running. Opt-in: it dumps auth tokens to a file.
+	if (System.getenv('RUNELITE_WRITE_CREDENTIALS')) {
+		args "--developer-mode", "--debug", "--insecure-write-credentials"
+	} else {
+		args "--developer-mode", "--debug"
+	}
 }
 
 tasks.register('shadowJar', Jar) {
