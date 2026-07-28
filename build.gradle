@@ -43,6 +43,16 @@ tasks.register('run', JavaExec) {
 	mainClass = pluginMainClass
 
 	jvmArgs "-ea"
+
+	// Point the development client at an existing RuneLite directory so it
+	// picks up the plugins, profiles and config already installed there,
+	// instead of starting from an empty ~/.runelite.
+	//   RUNELITE_HOME=/path/containing/.runelite ./gradlew run
+	// Only run one client at a time when sharing a directory.
+	if (System.getenv('RUNELITE_HOME')) {
+		jvmArgs "-Duser.home=${System.getenv('RUNELITE_HOME')}"
+	}
+
 	args "--developer-mode", "--debug"
 }
 
