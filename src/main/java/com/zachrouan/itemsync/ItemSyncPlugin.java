@@ -296,12 +296,20 @@ public class ItemSyncPlugin extends Plugin
 			return null;
 		}
 
-		if (!NON_STANDARD.isEmpty() && !Collections.disjoint(client.getWorldType(), NON_STANDARD))
+		final Set<WorldType> worldTypes = client.getWorldType();
+		if (!Collections.disjoint(worldTypes, NON_STANDARD))
 		{
-			log.debug("item sync: skipping, not a standard world");
+			// Name the offending flags: a false positive here silences every
+			// sync, and "not a standard world" alone gives nothing to act on.
+			final Set<WorldType> offending = EnumSet.copyOf(worldTypes);
+			offending.retainAll(NON_STANDARD);
+			log.info("item sync: skipping, world types {} include non-standard {}",
+				worldTypes, offending);
 			dirty.clear();
 			return null;
 		}
+
+		log.debug("item sync: world types {}", worldTypes);
 
 		final String username = resolveUsername();
 		if (username == null || username.isEmpty())
