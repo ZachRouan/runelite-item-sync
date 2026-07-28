@@ -6,6 +6,34 @@ tools can answer questions like "do I have the materials for this?" without you 
 No public API exposes item contents, so if you want your bank readable by something outside the
 game — a spreadsheet, a Discord bot, an assistant — the data has to come from the client.
 
+## Not on the Plugin Hub
+
+This plugin will not be distributed through the RuneLite Plugin Hub. Their
+[rejected features list](https://github.com/runelite/runelite/wiki/Rejected-or-Rolled-Back-Features)
+disallows "plugins which expose player information over HTTP", which is precisely what this does,
+so [the submission](https://github.com/runelite/plugin-hub/pull/14390) was declined. That is
+RuneLite's distribution policy rather than a Jagex rule, but it means the only way to run this is
+to load it yourself.
+
+Two options, both of which need developer mode:
+
+```bash
+# Build and run a development client with the plugin loaded
+./gradlew run
+
+# Or sideload the jar into a client you launch yourself
+./gradlew build
+mkdir -p ~/.runelite/sideloaded-plugins
+cp build/libs/*.jar ~/.runelite/sideloaded-plugins/
+java -ea -jar RuneLite.jar --developer-mode
+```
+
+Developer mode requires the `--developer-mode` flag, assertions (`-ea`), and a client **not**
+started by an official launcher — any launcher sets `runelite.launcher.version`, which disables
+developer mode and with it sideloading. `RUNELITE_HOME=/path/containing/.runelite ./gradlew run`
+points the development client at an existing RuneLite directory so it keeps your installed plugins
+and settings.
+
 ## What it sends, and where
 
 **Nothing is sent until you configure an endpoint URL and a token.** With both blank the plugin
