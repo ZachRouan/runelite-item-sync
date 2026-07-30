@@ -186,21 +186,56 @@ public class ItemSyncPlugin extends Plugin
 	 * event that might never come. Inventory rides along as usual, and the bank
 	 * is left out because its container is not loaded until a bank is opened.
 	 */
+	/**
+	 * Whether this state genuinely ends the session, such that a different
+	 * account could be logged in by the time a pending flush resolves.
+	 *
+	 * Not every non-{@link GameState#LOGGED_IN} state qualifies: {@code LOADING}
+	 * is a routine within-session transition — it fires on map region loads and
+	 * on entering or leaving a POH, on the same account, and other RuneLite
+	 * plugins rely on exactly that ({@code PohPlugin} listens for it on POH
+	 * entry/exit). {@code LOGGING_IN} is part of a normal login rather than a
+	 * departure. Treating either as a departure would wipe {@link #captured}
+	 * mid-session, reintroducing the "loses the bank entirely" failure that
+	 * field exists to prevent (see its own doc comment) — this time with no
+	 * retry, since nothing re-dirties the container.
+	 */
+	static boolean endsSession(GameState state)
+	{
+		switch (state)
+		{
+			case LOGIN_SCREEN:
+			case LOGIN_SCREEN_AUTHENTICATOR:
+			case CONNECTION_LOST:
+			case HOPPING:
+				return true;
+			default:
+				return false;
+		}
+	}
+
 	@Subscribe
 	public void onGameStateChanged(GameStateChanged event)
 	{
-		if (event.getGameState() != GameState.LOGGED_IN)
+		if (endsSession(event.getGameState()))
 		{
-			// Logout, a world hop, and connection loss all pass through here
-			// as a transition away from LOGGED_IN. A journal or captured
-			// container snapshot held across that boundary belongs to
-			// whichever account was logged in when it was captured, but a
-			// pending flush resolves the username lazily at upload time —
-			// so surviving the boundary means it ships under the next
-			// account's name instead. Clearing both here, not just in
-			// shutDown(), closes that window.
+			// Logout, a world hop, and connection loss end up here. A journal
+			// or captured container snapshot held across that boundary
+			// belongs to whichever account was logged in when it was
+			// captured, but a pending flush resolves the username lazily at
+			// upload time — so surviving the boundary means it ships under
+			// the next account's name instead. Clearing both here, not just
+			// in shutDown(), closes that window. World hop (HOPPING) keeps
+			// the same account, so clearing there is defensive rather than
+			// necessary, but it costs only one re-sync on the next bank open
+			// and keeps the rule simple to state.
 			journal.set(null);
 			captured.clear();
+			return;
+		}
+
+		if (event.getGameState() != GameState.LOGGED_IN)
+		{
 			return;
 		}
 
