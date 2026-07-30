@@ -744,17 +744,26 @@ public class ItemSyncPlugin extends Plugin
 		return QuestVars.isVarbit(quest) ? client.getVarbitValue(var) : client.getVarpValue(var);
 	}
 
-	/** Every quest the player has started but not finished, with its progress. */
+	/**
+	 * Every quest the player has started but not finished, with its progress.
+	 *
+	 * Walks all 210 quests via {@code Quest.getState}, each of which runs a
+	 * client script, on the client thread, on every push. Timed rather than
+	 * assumed cheap: `--debug` shows the actual per-push cost in the log.
+	 */
 	private List<ItemSyncPayload.QuestProgress> questsInProgress()
 	{
+		final long start = System.nanoTime();
+		final Quest[] quests = Quest.values();
 		final List<ItemSyncPayload.QuestProgress> open = new ArrayList<>();
-		for (Quest quest : Quest.values())
+		for (Quest quest : quests)
 		{
 			if (quest.getState(client) == QuestState.IN_PROGRESS)
 			{
 				open.add(new ItemSyncPayload.QuestProgress(quest.getName(), progressVar(quest)));
 			}
 		}
+		log.debug("item sync: walked {} quest states in {}us", quests.length, (System.nanoTime() - start) / 1000);
 		return open;
 	}
 

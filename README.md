@@ -52,7 +52,13 @@ It POSTs JSON to the single URL you set, with your token in an `X-Sync-Token` he
   },
   "inventory_slots_used": 24,
   "inventory_slots_total": 28,
-  "pouch_contents": [ { "id": 563, "name": "Law rune", "quantity": 12 } ]
+  "pouch_contents": [ { "id": 563, "name": "Law rune", "quantity": 12 } ],
+  "quest_journal": {
+    "quest": "Dragon Slayer II",
+    "progress_var": 42,
+    "lines": [ "Speak to Fossegrimen.", "<str>Retrieve the pieces of the Dragonkin Cog.</str>" ]
+  },
+  "quests_in_progress": [ { "quest": "Dragon Slayer II", "progress_var": 42 } ]
 }
 ```
 
@@ -66,6 +72,22 @@ reports a pouch as one opaque item, so its runes are read from the same varbits 
 runepouch overlay uses (`RUNE_POUCH_TYPE_1..6` / `RUNE_POUCH_QUANTITY_1..6`, resolved through enum
 `RUNEPOUCH_RUNE`). The varbits keep their last values after a pouch is banked, so the field is
 omitted rather than reporting runes you are not carrying.
+
+`quest_journal` is sent only when you open a quest's page in your in-game quest journal, and only
+if that quest is not yet finished — a completed quest's journal adds nothing, since completion
+already comes from `Quest.getState`, and clicking through old quests happens often enough that
+storing them would spend write budget for nothing. `lines` is the journal's raw text, markup and
+all: a `<str>` tag marks a step as done. `progress_var` is a per-quest varbit or varp value used
+purely as a fingerprint — its meaning differs quest to quest and it is never decoded into a game
+state itself, only compared against a later reading of the same var to tell whether the captured
+text is still current. It is `null` for the handful of quests with no mapped var. The table mapping
+each quest to its var is ported from
+[Quest Helper](https://github.com/Zoinkwiz/quest-helper) (BSD 2-Clause, © Zoinkwiz), which
+maintains the same mapping for its own step tracking.
+
+`quests_in_progress` rides along on every push, not only journal opens, and is the plugin's full
+current list of in-progress quests with their vars — it lets a receiver notice that a quest has
+moved on since a journal was captured, even though the journal itself is not re-sent every time.
 
 That is the whole network surface. It contacts no other host, and it reads no chat, no location,
 and no account credentials.
@@ -112,6 +134,7 @@ tick.
 | Sync bank | Upload the bank when it changes. |
 | Sync equipment | Upload worn gear when it changes. |
 | Include inventory | Include the inventory with those uploads. |
+| Sync quest journal | Send a quest's journal text when you open its page in the quest journal. Finished quests are skipped. |
 
 ## Receiving the data
 
