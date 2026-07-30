@@ -16,6 +16,26 @@ public class ItemSyncPayload
 	public Map<String, List<Stack>> containers = new LinkedHashMap<>();
 
 	/**
+	 * Occupied and total inventory slots.
+	 *
+	 * The container lists merge stacks by item id, so their length counts item
+	 * types rather than slots: four karambwans fill four slots but arrive as one
+	 * entry. Slots are counted before merging, and the total comes from the
+	 * container itself rather than assuming 28.
+	 *
+	 * Boxed so Gson omits them when the inventory was not part of the push.
+	 */
+	public Integer inventory_slots_used;
+	public Integer inventory_slots_total;
+
+	/**
+	 * Runes inside a carried rune pouch, which the inventory reports as one
+	 * opaque item. Read from varbits, so it is only meaningful while a pouch is
+	 * actually in the inventory. Null when no pouch is carried.
+	 */
+	public List<Stack> pouch_contents;
+
+	/**
 	 * One stack of items. {@code slot} is populated for equipment only; Gson
 	 * omits null fields, and the Worker's schema marks it optional.
 	 */

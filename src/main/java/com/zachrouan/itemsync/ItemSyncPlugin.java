@@ -5,8 +5,10 @@ import com.google.inject.Provides;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -18,6 +20,8 @@ import java.util.concurrent.TimeUnit;
 import javax.inject.Inject;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.Client;
+import net.runelite.api.EnumComposition;
+import net.runelite.api.EnumID;
 import net.runelite.api.GameState;
 import net.runelite.api.Item;
 import net.runelite.api.ItemComposition;
@@ -27,6 +31,8 @@ import net.runelite.api.WorldType;
 import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.ItemContainerChanged;
 import net.runelite.api.gameval.InventoryID;
+import net.runelite.api.gameval.ItemID;
+import net.runelite.api.gameval.VarbitID;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.eventbus.Subscribe;
@@ -119,6 +125,31 @@ public class ItemSyncPlugin extends Plugin
 	 * only — name resolution is deferred to the flush.
 	 */
 	private final Map<String, int[][]> captured = new ConcurrentHashMap<>();
+
+	/**
+	 * Rune pouch slots, as RuneLite's own runepouch overlay reads them: the rune
+	 * varbit holds an index into enum {@link EnumID#RUNEPOUCH_RUNE}, not an item
+	 * id. All six are read and empty slots skipped, so the same code covers the
+	 * regular and divine pouches without needing to know which is carried.
+	 */
+	private static final int[] POUCH_RUNE_VARBITS = {
+		VarbitID.RUNE_POUCH_TYPE_1, VarbitID.RUNE_POUCH_TYPE_2, VarbitID.RUNE_POUCH_TYPE_3,
+		VarbitID.RUNE_POUCH_TYPE_4, VarbitID.RUNE_POUCH_TYPE_5, VarbitID.RUNE_POUCH_TYPE_6,
+	};
+
+	private static final int[] POUCH_AMOUNT_VARBITS = {
+		VarbitID.RUNE_POUCH_QUANTITY_1, VarbitID.RUNE_POUCH_QUANTITY_2,
+		VarbitID.RUNE_POUCH_QUANTITY_3, VarbitID.RUNE_POUCH_QUANTITY_4,
+		VarbitID.RUNE_POUCH_QUANTITY_5, VarbitID.RUNE_POUCH_QUANTITY_6,
+	};
+
+	/** Every item id that is a rune pouch, including the Trouver-locked ones. */
+	private static final Set<Integer> RUNE_POUCH_IDS = Collections.unmodifiableSet(new HashSet<>(
+		Arrays.asList(
+			ItemID.BH_RUNE_POUCH,
+			ItemID.BH_RUNE_POUCH_TROUVER,
+			ItemID.DIVINE_RUNE_POUCH,
+			ItemID.DIVINE_RUNE_POUCH_TROUVER)));
 
 	private ScheduledFuture<?> pending;
 
@@ -357,6 +388,16 @@ public class ItemSyncPlugin extends Plugin
 			if (inventory != null)
 			{
 				payload.put("inventory", inventory);
+
+				// Merging destroys the slot count, so it is taken from the raw
+				// slot array that merging read.
+				final int[][] raw = snapshotOf("inventory", InventoryID.INV);
+				if (raw != null)
+				{
+					payload.inventory_slots_used = countOccupiedSlots(raw);
+					payload.inventory_slots_total = raw.length;
+					payload.pouch_contents = readPouch(raw);
+				}
 			}
 		}
 
@@ -375,12 +416,6 @@ public class ItemSyncPlugin extends Plugin
 		return local != null ? local.getName() : null;
 	}
 
-	/**
-	 * Read a container, resolving canonical names and merging stacks that
-	 * collapse onto the same item. Noted and un-noted sharks are one item to a
-	 * player asking "do I have sharks", so they are summed rather than listed
-	 * twice.
-	 */
 	/**
 	 * Read a captured container, resolving canonical names and merging stacks
 	 * that collapse onto the same item. Noted and un-noted sharks are one item
@@ -420,6 +455,71 @@ public class ItemSyncPlugin extends Plugin
 		}
 
 		return new ArrayList<>(merged.values());
+	}
+
+	/**
+	 * Count slots holding something, before any merging.
+	 *
+	 * This is what "24 of 28 used" means to a player deciding whether a drop will
+	 * fit. Empty slots are id -1 from {@link #capture}, and the live-container
+	 * fallback agrees, so anything above zero is occupied.
+	 */
+	static int countOccupiedSlots(int[][] raw)
+	{
+		int used = 0;
+		for (int[] entry : raw)
+		{
+			if (entry[0] > 0)
+			{
+				used++;
+			}
+		}
+		return used;
+	}
+
+	/**
+	 * Read a carried rune pouch's contents.
+	 *
+	 * The inventory reports a pouch as one opaque item, so its runes are
+	 * invisible to anything reading the container alone. Returns null when no
+	 * pouch is carried: the varbits keep their last values even when the pouch is
+	 * banked, and reporting those as held runes would be a lie.
+	 */
+	private List<ItemSyncPayload.Stack> readPouch(int[][] inventoryRaw)
+	{
+		boolean carried = false;
+		for (int[] entry : inventoryRaw)
+		{
+			if (RUNE_POUCH_IDS.contains(entry[0]))
+			{
+				carried = true;
+				break;
+			}
+		}
+
+		if (!carried)
+		{
+			return null;
+		}
+
+		final EnumComposition runes = client.getEnum(EnumID.RUNEPOUCH_RUNE);
+		final List<ItemSyncPayload.Stack> contents = new ArrayList<>();
+
+		for (int slot = 0; slot < POUCH_RUNE_VARBITS.length; slot++)
+		{
+			final int rune = client.getVarbitValue(POUCH_RUNE_VARBITS[slot]);
+			final int amount = client.getVarbitValue(POUCH_AMOUNT_VARBITS[slot]);
+			if (rune == 0 || amount <= 0)
+			{
+				continue;
+			}
+
+			final int itemId = runes.getIntValue(rune);
+			contents.add(new ItemSyncPayload.Stack(
+				itemId, itemManager.getItemComposition(itemId).getName(), amount, null));
+		}
+
+		return contents;
 	}
 
 	private List<ItemSyncPayload.Stack> readEquipment()

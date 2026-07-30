@@ -49,9 +49,23 @@ It POSTs JSON to the single URL you set, with your token in an `X-Sync-Token` he
     "bank":      [ { "id": 1613, "name": "Red topaz", "quantity": 14 } ],
     "inventory": [ { "id": 995,  "name": "Coins", "quantity": 1842305 } ],
     "equipment": [ { "id": 4151, "name": "Abyssal whip", "quantity": 1, "slot": "weapon" } ]
-  }
+  },
+  "inventory_slots_used": 24,
+  "inventory_slots_total": 28,
+  "pouch_contents": [ { "id": 563, "name": "Law rune", "quantity": 12 } ]
 }
 ```
+
+The container lists **merge stacks by item id**, so their length counts item types rather than
+slots: four karambwans fill four inventory slots but arrive as one entry. `inventory_slots_used`
+and `inventory_slots_total` are therefore counted on the raw slot array before merging, and the
+total comes from the container itself rather than assuming 28.
+
+`pouch_contents` is present only while a rune pouch is actually in the inventory. The inventory
+reports a pouch as one opaque item, so its runes are read from the same varbits RuneLite's own
+runepouch overlay uses (`RUNE_POUCH_TYPE_1..6` / `RUNE_POUCH_QUANTITY_1..6`, resolved through enum
+`RUNEPOUCH_RUNE`). The varbits keep their last values after a pouch is banked, so the field is
+omitted rather than reporting runes you are not carrying.
 
 That is the whole network surface. It contacts no other host, and it reads no chat, no location,
 and no account credentials.
