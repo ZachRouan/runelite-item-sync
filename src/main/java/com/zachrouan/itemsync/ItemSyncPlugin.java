@@ -699,6 +699,10 @@ public class ItemSyncPlugin extends Plugin
 			return;
 		}
 
+		// Overwrites any journal captured but not yet flushed: the wire schema
+		// carries one quest_journal per push, so opening quest B within the
+		// debounce window of quest A's journal drops A. Last-open-wins matches
+		// the debounce semantics used elsewhere in this class.
 		journal.set(new ItemSyncPayload.Journal(name, quest == null ? null : progressVar(quest), lines));
 		dirty.add("quest_journal");
 		scheduleFlush(DEBOUNCE_SECONDS);

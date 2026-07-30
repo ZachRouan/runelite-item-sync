@@ -62,6 +62,38 @@ public class ItemSyncPayloadTest
 		assertEquals(1613, topaz.get("id").getAsInt());
 		assertEquals("Red topaz", topaz.get("name").getAsString());
 		assertEquals(14, topaz.get("quantity").getAsInt());
+
+		// The journal and in-progress fields are populated on a separate path
+		// from the container payload, so they get their own fixture here rather
+		// than being folded into samplePayload().
+		ItemSyncPayload withJournal = new ItemSyncPayload();
+		withJournal.quest_journal = new ItemSyncPayload.Journal(
+			"While Guthix Sleeps", 15, Collections.singletonList("<str>done</str>"));
+		withJournal.quests_in_progress = Arrays.asList(
+			new ItemSyncPayload.QuestProgress("Dragon Slayer II", 42),
+			new ItemSyncPayload.QuestProgress("Recipe for Disaster", null));
+
+		JsonObject journalJson = new JsonParser().parse(GSON.toJson(withJournal)).getAsJsonObject();
+
+		JsonObject quest = journalJson.getAsJsonObject("quest_journal");
+		assertEquals("While Guthix Sleeps", quest.get("quest").getAsString());
+		assertEquals(15, quest.get("progress_var").getAsInt());
+		assertEquals("<str>done</str>", quest.getAsJsonArray("lines").get(0).getAsString());
+
+		JsonObject dragonSlayer = journalJson.getAsJsonArray("quests_in_progress").get(0).getAsJsonObject();
+		assertTrue(dragonSlayer.has("progress_var"));
+
+		JsonObject recipeForDisaster = journalJson.getAsJsonArray("quests_in_progress").get(1).getAsJsonObject();
+		assertFalse("a null progress_var must be omitted, not serialised as 0",
+			recipeForDisaster.has("progress_var"));
+
+		// The same must hold for Journal.progress_var itself, not just
+		// QuestProgress.progress_var.
+		ItemSyncPayload.Journal unmappedJournal = new ItemSyncPayload.Journal(
+			"Contact!", null, Collections.singletonList("start"));
+		JsonObject unmappedJson = new JsonParser().parse(GSON.toJson(unmappedJournal)).getAsJsonObject();
+		assertFalse("a null progress_var must be omitted, not serialised as 0",
+			unmappedJson.has("progress_var"));
 	}
 
 	@Test
@@ -88,6 +120,39 @@ public class ItemSyncPayloadTest
 		assertEquals(4, payload.totalStacks());
 		assertEquals(Arrays.asList("bank", "inventory", "equipment"), payload.containerNames());
 		assertTrue(new ItemSyncPayload().isEmpty());
+	}
+
+	/**
+	 * Guards the isEmpty() gate a journal-only push depends on: reverting it to
+	 * the old containers-only check would pass every other test in this class
+	 * while silently dropping every journal push.
+	 */
+	@Test
+	public void journalAloneCountsAsNonEmpty()
+	{
+		ItemSyncPayload payload = new ItemSyncPayload();
+		payload.quest_journal = new ItemSyncPayload.Journal(
+			"While Guthix Sleeps", 15, Collections.singletonList("<str>done</str>"));
+		assertFalse(payload.isEmpty());
+	}
+
+	@Test
+	public void inProgressQuestsAloneCountAsNonEmpty()
+	{
+		ItemSyncPayload payload = new ItemSyncPayload();
+		payload.quests_in_progress = Collections.singletonList(
+			new ItemSyncPayload.QuestProgress("Dragon Slayer II", 42));
+		assertFalse(payload.isEmpty());
+	}
+
+	@Test
+	public void emptyInProgressListCarriesNoInformation()
+	{
+		// An empty list means "checked, nothing in progress" rather than
+		// "something to report" - it must not force a push on its own.
+		ItemSyncPayload payload = new ItemSyncPayload();
+		payload.quests_in_progress = Collections.emptyList();
+		assertTrue(payload.isEmpty());
 	}
 
 	@Test
