@@ -17,6 +17,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.inject.Inject;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.Client;
@@ -27,6 +28,8 @@ import net.runelite.api.Item;
 import net.runelite.api.ItemComposition;
 import net.runelite.api.ItemContainer;
 import net.runelite.api.Player;
+import net.runelite.api.Quest;
+import net.runelite.api.QuestState;
 import net.runelite.api.WorldType;
 import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.ItemContainerChanged;
@@ -171,6 +174,7 @@ public class ItemSyncPlugin extends Plugin
 		cancelPending();
 		dirty.clear();
 		captured.clear();
+		journal.set(null);
 		retries = 0;
 	}
 
@@ -356,7 +360,7 @@ public class ItemSyncPlugin extends Plugin
 		final List<String> changed = new ArrayList<>(dirty);
 		dirty.clear();
 
-		if (changed.isEmpty())
+		if (changed.isEmpty() && journal.get() == null)
 		{
 			return null;
 		}
@@ -402,6 +406,12 @@ public class ItemSyncPlugin extends Plugin
 					payload.pouch_contents = readPouch(raw);
 				}
 			}
+		}
+
+		if (config.syncQuestJournal())
+		{
+			payload.quest_journal = journal.getAndSet(null);
+			payload.quests_in_progress = questsInProgress();
 		}
 
 		return payload.isEmpty() ? null : payload;
@@ -647,25 +657,101 @@ public class ItemSyncPlugin extends Plugin
 		return raw;
 	}
 
-	// TEMPORARY: removed in Task 7 once timing and markup are known.
+	/** Journal captured at widget-open time, pending the debounced upload. */
+	private final AtomicReference<ItemSyncPayload.Journal> journal = new AtomicReference<>();
+
 	@Subscribe
 	public void onWidgetLoaded(WidgetLoaded event)
 	{
-		if (event.getGroupId() != JOURNAL_GROUP)
+		if (event.getGroupId() != JOURNAL_GROUP || !config.syncQuestJournal())
 		{
 			return;
 		}
 
 		final Widget title = client.getWidget(Questjournal.TITLE);
-		log.info("journal probe @load: title={} lines={}",
-			title == null ? "<null>" : title.getText(), journalLines(readJournalWidgets()));
-
-		clientThread.invokeLater(() ->
+		if (title == null)
 		{
-			final Widget later = client.getWidget(Questjournal.TITLE);
-			log.info("journal probe @next-tick: title={} lines={}",
-				later == null ? "<null>" : later.getText(), journalLines(readJournalWidgets()));
-		});
+			return;
+		}
+
+		// The title arrives wrapped in colour markup — the client reports
+		// "<col=7f0000>While Guthix Sleeps</col>" — while Quest.getName()
+		// and the Worker's quest matching both expect a bare name. Strip it
+		// here rather than downstream: this plugin needs the clean name
+		// itself, to find the Quest constant a few lines below.
+		final String name = plainTitle(title.getText());
+		if (name.isEmpty())
+		{
+			return;
+		}
+		final List<String> lines = journalLines(readJournalWidgets());
+		if (lines.isEmpty())
+		{
+			return;
+		}
+
+		// A finished quest's journal adds nothing: completion already comes
+		// from Quest.getState, and clicking through old quests is common
+		// enough that storing them would spend the write budget for nothing.
+		final Quest quest = questNamed(name);
+		if (quest != null && quest.getState(client) == QuestState.FINISHED)
+		{
+			return;
+		}
+
+		journal.set(new ItemSyncPayload.Journal(name, quest == null ? null : progressVar(quest), lines));
+		dirty.add("quest_journal");
+		scheduleFlush(DEBOUNCE_SECONDS);
+	}
+
+	/**
+	 * The journal title without its colour markup.
+	 *
+	 * Only the title is stripped here. The journal's body lines keep their
+	 * markup, because the strike-through tag is what tells the Worker which
+	 * steps are already done.
+	 */
+	static String plainTitle(String raw)
+	{
+		return raw == null ? "" : raw.replaceAll("<[^>]*>", "").trim();
+	}
+
+	/** The Quest constant whose name matches this journal title, or null. */
+	private static Quest questNamed(String title)
+	{
+		for (Quest quest : Quest.values())
+		{
+			if (quest.getName().equalsIgnoreCase(title))
+			{
+				return quest;
+			}
+		}
+		return null;
+	}
+
+	/** This quest's progress value, or null when it has no mapped var. */
+	private Integer progressVar(Quest quest)
+	{
+		final int var = QuestVars.varOf(quest);
+		if (var < 0)
+		{
+			return null;
+		}
+		return QuestVars.isVarbit(quest) ? client.getVarbitValue(var) : client.getVarpValue(var);
+	}
+
+	/** Every quest the player has started but not finished, with its progress. */
+	private List<ItemSyncPayload.QuestProgress> questsInProgress()
+	{
+		final List<ItemSyncPayload.QuestProgress> open = new ArrayList<>();
+		for (Quest quest : Quest.values())
+		{
+			if (quest.getState(client) == QuestState.IN_PROGRESS)
+			{
+				open.add(new ItemSyncPayload.QuestProgress(quest.getName(), progressVar(quest)));
+			}
+		}
+		return open;
 	}
 
 	private void post(ItemSyncPayload payload)

@@ -35,6 +35,39 @@ public class ItemSyncPayload
 	 */
 	public List<Stack> pouch_contents;
 
+	/** Present only on the push triggered by opening a quest's journal page. */
+	public Journal quest_journal;
+
+	/** Sent on every push, so a stored journal's staleness can be detected. */
+	public List<QuestProgress> quests_in_progress;
+
+	/** Field names are the wire format: Gson serialises them verbatim. */
+	public static final class Journal
+	{
+		public String quest;
+		public Integer progress_var;
+		public List<String> lines;
+
+		public Journal(String quest, Integer progress_var, List<String> lines)
+		{
+			this.quest = quest;
+			this.progress_var = progress_var;
+			this.lines = lines;
+		}
+	}
+
+	public static final class QuestProgress
+	{
+		public String quest;
+		public Integer progress_var;
+
+		public QuestProgress(String quest, Integer progress_var)
+		{
+			this.quest = quest;
+			this.progress_var = progress_var;
+		}
+	}
+
 	/**
 	 * One stack of items. {@code slot} is populated for equipment only; Gson
 	 * omits null fields, and the Worker's schema marks it optional.
@@ -62,7 +95,9 @@ public class ItemSyncPayload
 
 	public boolean isEmpty()
 	{
-		return containers.isEmpty();
+		return containers.isEmpty()
+			&& quest_journal == null
+			&& (quests_in_progress == null || quests_in_progress.isEmpty());
 	}
 
 	public int totalStacks()

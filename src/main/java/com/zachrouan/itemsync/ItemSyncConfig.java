@@ -99,4 +99,18 @@ public interface ItemSyncConfig extends Config
 	{
 		return true;
 	}
+
+	@ConfigItem(
+		keyName = "syncQuestJournal",
+		name = "Sync quest journal",
+		description =
+			"Send a quest's journal text when you open its page in the quest journal, so tools "
+				+ "can read your current objective in the game's own words.",
+		position = 3,
+		section = containersSection
+	)
+	default boolean syncQuestJournal()
+	{
+		return true;
+	}
 }
