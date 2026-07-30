@@ -56,7 +56,7 @@ It POSTs JSON to the single URL you set, with your token in an `X-Sync-Token` he
   "quest_journal": {
     "quest": "Dragon Slayer II",
     "progress_var": 42,
-    "lines": [ "Speak to Fossegrimen.", "<str>Retrieve the pieces of the Dragonkin Cog.</str>" ]
+    "lines": [ "<str>Retrieve the pieces of the Dragonkin Cog.", "Speak to Fossegrimen." ]
   },
   "quests_in_progress": [ { "quest": "Dragon Slayer II", "progress_var": 42 } ]
 }
@@ -77,10 +77,13 @@ omitted rather than reporting runes you are not carrying.
 if that quest is not yet finished — a completed quest's journal adds nothing, since completion
 already comes from `Quest.getState`, and clicking through old quests happens often enough that
 storing them would spend write budget for nothing. `lines` is the journal's raw text, markup and
-all: a `<str>` tag marks a step as done. `progress_var` is a per-quest varbit or varp value used
+all: a `<str>` tag marks a step as done, opening at the start of the line and never closed — the
+game does not emit a matching `</str>`. `progress_var` is a per-quest varbit or varp value used
 purely as a fingerprint — its meaning differs quest to quest and it is never decoded into a game
 state itself, only compared against a later reading of the same var to tell whether the captured
-text is still current. It is `null` for the handful of quests with no mapped var. The table mapping
+text is still current. **The field is omitted entirely, not sent as `null`,** for the handful of
+quests with no mapped var — Gson drops a null field rather than serialising it, and the receiving
+schema treats it as optional accordingly. The table mapping
 each quest to its var is ported from
 [Quest Helper](https://github.com/Zoinkwiz/quest-helper) (BSD 2-Clause, © Zoinkwiz), which
 maintains the same mapping for its own step tracking.

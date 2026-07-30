@@ -191,6 +191,16 @@ public class ItemSyncPlugin extends Plugin
 	{
 		if (event.getGameState() != GameState.LOGGED_IN)
 		{
+			// Logout, a world hop, and connection loss all pass through here
+			// as a transition away from LOGGED_IN. A journal or captured
+			// container snapshot held across that boundary belongs to
+			// whichever account was logged in when it was captured, but a
+			// pending flush resolves the username lazily at upload time —
+			// so surviving the boundary means it ships under the next
+			// account's name instead. Clearing both here, not just in
+			// shutDown(), closes that window.
+			journal.set(null);
+			captured.clear();
 			return;
 		}
 
@@ -412,6 +422,15 @@ public class ItemSyncPlugin extends Plugin
 		{
 			payload.quest_journal = journal.getAndSet(null);
 			payload.quests_in_progress = questsInProgress();
+		}
+		else
+		{
+			// A journal captured before the toggle was switched off must not
+			// survive indefinitely: without this, a journal captured then
+			// disabled within the debounce window is never consumed, and
+			// re-enabling the toggle days later ships it with captured_at
+			// stamped at upload time -- days-old text reported as seconds old.
+			journal.set(null);
 		}
 
 		return payload.isEmpty() ? null : payload;
