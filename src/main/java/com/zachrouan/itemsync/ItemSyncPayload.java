@@ -114,4 +114,16 @@ public class ItemSyncPayload
 	{
 		return new ArrayList<>(containers.keySet());
 	}
+
+	/**
+	 * The quest whose journal this push carries, or null.
+	 *
+	 * Logged alongside the container names because a journal is otherwise
+	 * invisible in the upload log: a journal-only push reports no containers and
+	 * no stacks, so there is nothing to tell it apart from a no-op.
+	 */
+	public String journalName()
+	{
+		return quest_journal == null ? null : quest_journal.quest;
+	}
 }

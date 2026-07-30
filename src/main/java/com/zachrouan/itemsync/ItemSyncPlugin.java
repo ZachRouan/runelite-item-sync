@@ -861,8 +861,9 @@ public class ItemSyncPlugin extends Plugin
 				{
 					if (closeable.isSuccessful())
 					{
-						log.debug("item sync: sent {} ({} stacks)",
-							payload.containerNames(), payload.totalStacks());
+						log.debug("item sync: sent {} journal={} ({} stacks)",
+							payload.containerNames(), payload.journalName(),
+							payload.totalStacks());
 					}
 					else
 					{

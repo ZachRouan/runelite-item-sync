@@ -14,6 +14,7 @@ import net.runelite.api.EquipmentInventorySlot;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
@@ -183,5 +184,20 @@ public class ItemSyncPayloadTest
 		Files.createDirectories(out.getParent());
 		Files.write(out, GSON.toJson(samplePayload()).getBytes(StandardCharsets.UTF_8));
 		assertTrue(Files.size(out) > 0);
+	}
+
+	/**
+	 * A journal-only push reports no containers and no stacks, so without this
+	 * the upload log cannot distinguish it from a no-op.
+	 */
+	@Test
+	public void namesTheQuestWhoseJournalItCarries()
+	{
+		final ItemSyncPayload payload = new ItemSyncPayload();
+		assertNull(payload.journalName());
+
+		payload.quest_journal = new ItemSyncPayload.Journal(
+			"While Guthix Sleeps", 450, java.util.Collections.singletonList("<str>done"));
+		assertEquals("While Guthix Sleeps", payload.journalName());
 	}
 }
