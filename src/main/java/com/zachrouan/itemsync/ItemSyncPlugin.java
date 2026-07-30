@@ -30,9 +30,12 @@ import net.runelite.api.Player;
 import net.runelite.api.WorldType;
 import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.ItemContainerChanged;
+import net.runelite.api.events.WidgetLoaded;
+import net.runelite.api.gameval.InterfaceID.Questjournal;
 import net.runelite.api.gameval.InventoryID;
 import net.runelite.api.gameval.ItemID;
 import net.runelite.api.gameval.VarbitID;
+import net.runelite.api.widgets.Widget;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.eventbus.Subscribe;
@@ -596,6 +599,73 @@ public class ItemSyncPlugin extends Plugin
 		}
 
 		return itemManager.canonicalize(id);
+	}
+
+	/** Journal line widgets QJ1..QJ210 are consecutive packed ids. */
+	private static final int JOURNAL_GROUP = Questjournal.UNIVERSE >>> 16;
+
+	/** One line per widget, so the interface itself bounds the count. */
+	static final int MAX_JOURNAL_LINES = 210;
+
+	/** Long enough for any real journal line; short enough to bound the payload. */
+	static final int MAX_JOURNAL_LINE_CHARS = 200;
+
+	/**
+	 * Keep only lines that carry text, and bound their length. Markup is left
+	 * intact: the Worker parses it, so a wrong guess about how the game marks a
+	 * completed step costs a deploy rather than a plugin rebuild.
+	 */
+	static List<String> journalLines(String[] raw)
+	{
+		final List<String> lines = new ArrayList<>();
+		for (String line : raw)
+		{
+			if (line == null || line.trim().isEmpty())
+			{
+				continue;
+			}
+			lines.add(line.length() > MAX_JOURNAL_LINE_CHARS
+				? line.substring(0, MAX_JOURNAL_LINE_CHARS)
+				: line);
+			if (lines.size() >= MAX_JOURNAL_LINES)
+			{
+				break;
+			}
+		}
+		return lines;
+	}
+
+	/** Raw widget text for the open journal, or null when it is not open. */
+	private String[] readJournalWidgets()
+	{
+		final String[] raw = new String[MAX_JOURNAL_LINES];
+		for (int i = 0; i < MAX_JOURNAL_LINES; i++)
+		{
+			final Widget line = client.getWidget(Questjournal.QJ1 + i);
+			raw[i] = line == null || line.isHidden() ? null : line.getText();
+		}
+		return raw;
+	}
+
+	// TEMPORARY: removed in Task 7 once timing and markup are known.
+	@Subscribe
+	public void onWidgetLoaded(WidgetLoaded event)
+	{
+		if (event.getGroupId() != JOURNAL_GROUP)
+		{
+			return;
+		}
+
+		final Widget title = client.getWidget(Questjournal.TITLE);
+		log.info("journal probe @load: title={} lines={}",
+			title == null ? "<null>" : title.getText(), journalLines(readJournalWidgets()));
+
+		clientThread.invokeLater(() ->
+		{
+			final Widget later = client.getWidget(Questjournal.TITLE);
+			log.info("journal probe @next-tick: title={} lines={}",
+				later == null ? "<null>" : later.getText(), journalLines(readJournalWidgets()));
+		});
 	}
 
 	private void post(ItemSyncPayload payload)
