@@ -99,6 +99,10 @@ and no account credentials.
 | Bank | bank contents change |
 | Equipment | worn gear changes, and once on every login |
 | Inventory | **never on its own** — included alongside a bank or equipment sync |
+| Quest journal | you open a quest's page in the in-game quest journal |
+
+The first three are container-change events; the quest journal is different — it fires on a
+widget opening, not on any container changing.
 
 Equipment also syncs once per login because container events only fire on *change*: a player who
 never swaps gear would otherwise never report any, and the first snapshot would wait indefinitely
